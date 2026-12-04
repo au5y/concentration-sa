@@ -334,6 +334,7 @@
 
 		<h2>Data</h2>
 		<p><a class="explore" href="/admin/explore">Open the data explorer →</a> <span class="muted small">Per-participant boards, timelines, answers and condition averages.</span></p>
+		<p><a class="explore" href="/admin/analysis">Open the statistical analysis →</a> <span class="muted small">Every test and interaction, question difficulty, board heat maps. Refreshed by <code>analysis/run.sh</code>.</span></p>
 		<h3>Export</h3>
 		<p class="exports">
 			{#each EXPORTS as name (name)}
