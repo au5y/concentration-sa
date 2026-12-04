@@ -119,6 +119,8 @@ describe('remote sessions', () => {
 
 	it('the console moves a remote session through the facilitator phases', () => {
 		const rp = files.loadSchedule().find((x) => x.remote)!.pid;
+		// The schedule's condition is random; rest skips interval1, which this test walks through.
+		edit.editParticipant(rp, { condition: 'elevated_hr' });
 		session.recordSurvey(rp, { age: 22, exercise_days: 2, fitness: 3, hours_slept: 7 }, null);
 		expect(session.getSession(rp)!.phase).toBe('baseline');
 		con.consoleAction(rp, { action: 'start', phase: 'baseline' });
