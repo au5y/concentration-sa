@@ -1,5 +1,5 @@
 import { describe as group, expect, it } from 'vitest';
-import { describe, fmtP, paired, tCrit, tTwoSidedP, welch } from '../src/lib/stats';
+import { describe, fmtP, ols, paired, pearson, tCrit, tTwoSidedP, welch } from '../src/lib/stats';
 
 group('t distribution', () => {
 	it('matches closed forms for df = 1 and df = 2', () => {
@@ -52,5 +52,48 @@ group('tests', () => {
 	it('formats p APA style', () => {
 		expect(fmtP(0.0321)).toBe('p = .032');
 		expect(fmtP(0.0004)).toBe('p < .001');
+	});
+});
+
+group('regression', () => {
+	it('pearson matches a hand-computed r and drops blanks', () => {
+		const c = pearson([
+			[1, 2],
+			[2, 4],
+			[3, 5],
+			[4, 4],
+			[5, 5],
+			[null, 9]
+		])!;
+		expect(c.n).toBe(5);
+		// sxy = 6, sxx = 10, syy = 6
+		expect(c.r).toBeCloseTo(6 / Math.sqrt(60), 10);
+		expect(c.p).toBeCloseTo(tTwoSidedP(c.r * Math.sqrt(3 / (1 - c.r * c.r)), 3), 10);
+		expect(pearson([[1, 1], [1, 2], [1, 3]])).toBeNull();
+	});
+	it('ols recovers an exact linear model with an interaction', () => {
+		const X: number[][] = [];
+		const y: number[] = [];
+		for (const g of [0, 1]) for (const x of [1, 2, 3, 4, 5]) {
+			X.push([x, g, x * g]);
+			y.push(2 + 3 * x - 1 * g + 0.5 * x * g + (x % 2 ? 0.01 : -0.01));
+		}
+		const m = ols(['x', 'g', 'x:g'], X, y)!;
+		expect(m.n).toBe(10);
+		expect(m.df).toBe(6);
+		const b = Object.fromEntries(m.coefs.map((c) => [c.name, c.b]));
+		expect(b.intercept).toBeCloseTo(2, 1);
+		expect(b.x).toBeCloseTo(3, 2);
+		expect(b['x:g']).toBeCloseTo(0.5, 2);
+		expect(m.r2).toBeGreaterThan(0.999);
+	});
+	it('ols slope equals the simple-regression slope and its t matches pearson', () => {
+		const xs = [1, 2, 3, 4, 5, 6];
+		const ys = [2, 1, 4, 3, 6, 5];
+		const m = ols(['x'], xs.map((x) => [x]), ys)!;
+		const c = pearson(xs.map((x, i) => [x, ys[i]]))!;
+		expect(m.coefs[1].t).toBeCloseTo(c.t, 8);
+		expect(m.coefs[1].p).toBeCloseTo(c.p, 8);
+		expect(ols(['x'], [[1], [1], [1]], [1, 2, 3])).toBeNull();
 	});
 });

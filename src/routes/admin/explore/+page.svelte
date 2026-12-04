@@ -4,7 +4,8 @@
 	import PairedChart from '$lib/components/PairedChart.svelte';
 	import StripChart from '$lib/components/StripChart.svelte';
 	import { renderSpec } from '$lib/render';
-	import { describe, fmtP, paired, welch, type Describe, type TTest } from '$lib/stats';
+	import ScatterChart from '$lib/components/ScatterChart.svelte';
+	import { describe, fmtP, ols, paired, pearson, welch, type Correlation, type Describe, type TTest } from '$lib/stats';
 
 	let { data } = $props();
 
@@ -150,6 +151,75 @@
 			};
 		});
 	});
+	// Participant characteristics (survey): age, self-rated fitness, exercise days per week.
+	interface Covariate {
+		key: string;
+		label: string;
+		short: string;
+		fmt: (v: number) => string;
+		domain?: [number, number];
+		jitter: number;
+	}
+	const COVARIATES: Covariate[] = [
+		{ key: 'age', label: 'Age', short: 'age', fmt: fmtNum(0), jitter: 0 },
+		{ key: 'fitness', label: 'Fitness (1–5)', short: 'fitness', fmt: fmtNum(0), domain: [0.5, 5.5], jitter: 0.15 },
+		{ key: 'exercise_days', label: 'Exercise days / week', short: 'exercise days', fmt: fmtNum(0), domain: [-0.5, 7.5], jitter: 0.15 }
+	];
+	let covOutcome = $state('Memory accuracy');
+	const covMetric = $derived(CONDITION_METRICS.find((m) => m.label === covOutcome) ?? CONDITION_METRICS[0]);
+	/** The two conditions being compared, in config order (the second is coded 1 in the models). */
+	const condPair = $derived(data.conditions.filter((c: string) => statRows.some((r) => r.condition === c)).slice(0, 2) as string[]);
+	const isSecond = (r: Row) => (condPair.length === 2 ? (r.condition === condPair[1] ? 1 : 0) : null);
+
+	/** Overall r and the covariate × condition interaction for one outcome and one covariate. */
+	function covTest(m: Metric, c: Covariate) {
+		const r = pearson(statRows.map((row) => [row[c.key], m.get(row)]));
+		const model =
+			condPair.length === 2
+				? ols(['x', 'cond', 'x:cond'], statRows.map((row) => [row[c.key], isSecond(row), isNum(row[c.key]) ? (row[c.key] as number) * isSecond(row)! : null]), statRows.map((row) => m.get(row)))
+				: null;
+		return { r, inter: model?.coefs.find((k) => k.name === 'x:cond') ?? null, df: model?.df ?? null };
+	}
+	const covCharts = $derived(
+		COVARIATES.map((c) => {
+			const m = covMetric;
+			const pts = statRows
+				.filter((r) => isNum(r[c.key]) && isNum(m.get(r)))
+				.map((r) => ({ pid: r.pid as string, x: r[c.key] as number, y: m.get(r) as number, color: condColor(r.condition), group: r.condition as string }));
+			const fits = condPair.flatMap((cond) => {
+				const g = pts.filter((p) => p.group === cond);
+				const fit = ols(['x'], g.map((p) => [p.x]), g.map((p) => p.y));
+				if (!fit) return [];
+				return [{ color: condColor(cond), label: cond, b0: fit.coefs[0].b, b1: fit.coefs[1].b, x0: Math.min(...g.map((p) => p.x)), x1: Math.max(...g.map((p) => p.x)) }];
+			});
+			const within = condPair.map((cond) => ({ cond, r: pearson(pts.filter((p) => p.group === cond).map((p) => [p.x, p.y])) }));
+			return { c, pts, fits, within, ...covTest(m, c) };
+		})
+	);
+	/** Every outcome × characteristic, for scanning: overall r and the interaction p. */
+	const covTable = $derived(CONDITION_METRICS.map((m) => ({ m, cells: COVARIATES.map((c) => covTest(m, c)) })));
+	/** All three characteristics plus condition in one model for the selected outcome (unique contribution of each). */
+	const covModel = $derived(
+		ols(
+			[...(condPair.length === 2 ? [condPair[1]] : []), ...COVARIATES.map((c) => c.short)],
+			statRows.map((r) => [...(condPair.length === 2 ? [isSecond(r)] : []), ...COVARIATES.map((c) => r[c.key])]),
+			statRows.map((r) => covMetric.get(r))
+		)
+	);
+	/** How the characteristics relate to each other, and whether the conditions are balanced on them. */
+	const covPairs = $derived(
+		COVARIATES.flatMap((a, i) => COVARIATES.slice(i + 1).map((b) => ({ a, b, r: pearson(statRows.map((r) => [r[a.key], r[b.key]])) })))
+	);
+	const covBalance = $derived(
+		COVARIATES.map((c) => {
+			const g = condPair.map((cond) => describe(statRows.filter((r) => r.condition === cond).map((r) => r[c.key])));
+			const t = condPair.length === 2 ? welch(...(condPair.map((cond) => statRows.filter((r) => r.condition === cond).map((r) => r[c.key])) as [unknown[], unknown[]])) : null;
+			return { c, g, t };
+		})
+	);
+	const rText = (r: Correlation | null) => (r ? `r = ${r.r.toFixed(2).replace(/^(-?)0/, '$1')}, ${fmtP(r.p)}` : 'n too small');
+	const pShort = (p: number) => fmtP(p).replace('p ', '').replace('= ', '');
+
 	const testLine = (t: TTest | null, f: (v: number) => string, label: string) =>
 		t ? `${label}: ${fmtSigned(f)(t.diff)} [${fmtSigned(f)(t.lo)}, ${fmtSigned(f)(t.hi)}] · t(${t.df.toFixed(1)}) = ${t.t.toFixed(2)}, ${fmtP(t.p)}` : 'Not enough data for a test yet';
 	const meanSd = (d: Describe, f: (v: number) => string) => (d.mean === null ? dash : d.sd === null ? f(d.mean) : `${f(d.mean)} ± ${f(d.sd)}`);
@@ -729,6 +799,129 @@
 						</table>
 					</div>
 				{/if}
+				<h3>
+					Age, fitness and exercise per week
+					<span class="muted small">(survey answers against outcomes, and whether they change the condition effect)</span>
+				</h3>
+				<label class="outcomepick">
+					Outcome
+					<select bind:value={covOutcome}>
+						{#each CONDITION_METRICS as m (m.label)}<option value={m.label}>{m.label}</option>{/each}
+					</select>
+					{#if covMetric.note}<span class="muted small">{covMetric.note}</span>{/if}
+				</label>
+				<div class="charts">
+					{#each covCharts as cc (cc.c.key)}
+						<figure class="chart">
+							<figcaption><b>{covMetric.label}</b> <span class="muted">by {cc.c.short}</span></figcaption>
+							<ScatterChart
+								points={cc.pts}
+								fits={cc.fits}
+								xLabel={cc.c.label}
+								fmtX={cc.c.fmt}
+								fmtY={covMetric.fmt}
+								xDomain={cc.c.domain}
+								yDomain={covMetric.domain}
+								jitterX={cc.c.jitter}
+								href={explorerHref}
+							/>
+							<p class="testline" class:sig={cc.r && cc.r.p < 0.05}>All: {rText(cc.r)} · n = {cc.pts.length}</p>
+							{#each cc.within as w (w.cond)}
+								<p class="testline"><i class="swatch" style:background={condColor(w.cond)}></i> {w.cond}: {rText(w.r)}</p>
+							{/each}
+							{#if condPair.length === 2}
+								<p class="testline" class:sig={cc.inter && cc.inter.p < 0.05}>
+									{#if cc.inter}{cc.c.short} × condition: t({cc.df}) = {cc.inter.t.toFixed(2)}, {fmtP(cc.inter.p)}{:else}{cc.c.short} × condition: n too small{/if}
+								</p>
+							{/if}
+						</figure>
+					{/each}
+				</div>
+				<p class="muted small">
+					Dashed lines are each condition's own least-squares fit. The interaction test asks whether the slope differs between
+					{condPair.join(' and ')} (outcome ~ characteristic × condition); lines that cross or diverge show the same thing.
+				</p>
+
+				<div class="two">
+					<section>
+						<h4>All three together <span class="muted small">({covMetric.label})</span></h4>
+						{#if covModel}
+							<table class="compact">
+								<thead><tr><th>Predictor</th><th>b</th><th>SE</th><th>t ({covModel.df})</th><th>p</th></tr></thead>
+								<tbody>
+									{#each covModel.coefs.filter((k) => k.name !== 'intercept') as k (k.name)}
+										<tr>
+											<td>{k.name === condPair[1] ? `${condPair[1]} (vs ${condPair[0]})` : k.name}</td>
+											<td>{k.b.toPrecision(3)}</td><td>{k.se.toPrecision(2)}</td><td>{k.t.toFixed(2)}</td>
+											<td class:sigc={k.p < 0.05}>{pShort(k.p)}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+							<p class="muted small">
+								Multiple regression, n = {covModel.n}, R² = {covModel.r2.toFixed(2)}. Each b is the change in the outcome per unit of
+								that predictor with the others held constant, so overlap between age, fitness and exercise days is separated out.
+							</p>
+						{:else}<p class="muted">Not enough complete rows for the model yet.</p>{/if}
+					</section>
+					<section>
+						<h4>How they relate to each other</h4>
+						<table class="compact">
+							<thead><tr><th>Pair</th><th>r</th><th>p</th><th>n</th></tr></thead>
+							<tbody>
+								{#each covPairs as cp (cp.a.key + cp.b.key)}
+									<tr>
+										<td>{cp.a.short} – {cp.b.short}</td>
+										{#if cp.r}<td>{cp.r.r.toFixed(2)}</td><td class:sigc={cp.r.p < 0.05}>{pShort(cp.r.p)}</td><td>{cp.r.n}</td>{:else}<td colspan="3" class="muted">n too small</td>{/if}
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+						{#if condPair.length === 2}
+							<h4>Balance across conditions</h4>
+							<table class="compact">
+								<thead><tr><th></th>{#each condPair as c (c)}<th>{c} mean ± SD (n)</th>{/each}<th>p</th></tr></thead>
+								<tbody>
+									{#each covBalance as b (b.c.key)}
+										<tr>
+											<td>{b.c.short}</td>
+											{#each b.g as g, i (i)}<td>{meanSd(g, fmtNum(1))} ({g.n})</td>{/each}
+											<td class:sigc={b.t && b.t.p < 0.05}>{b.t ? pShort(b.t.p) : dash}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+							<p class="muted small">A clear imbalance here means a condition difference could partly be an age or fitness difference; the combined model adjusts for it.</p>
+						{/if}
+					</section>
+				</div>
+
+				<details>
+					<summary>Every outcome × characteristic</summary>
+					<div class="scroll">
+						<table class="compact">
+							<thead>
+								<tr>
+									<th rowspan="2">Outcome</th>
+									{#each COVARIATES as c (c.key)}<th colspan="2">{c.short}</th>{/each}
+								</tr>
+								<tr>{#each COVARIATES as c (c.key)}<th>r (p)</th><th>× condition p</th>{/each}</tr>
+							</thead>
+							<tbody>
+								{#each covTable as row (row.m.label)}
+									<tr>
+										<td>{row.m.label}</td>
+										{#each row.cells as cell, i (i)}
+											<td class:sigc={cell.r && cell.r.p < 0.05}>{cell.r ? `${cell.r.r.toFixed(2)} (${pShort(cell.r.p)})` : dash}</td>
+											<td class:sigc={cell.inter && cell.inter.p < 0.05}>{cell.inter ? pShort(cell.inter.p) : dash}</td>
+										{/each}
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				</details>
+
 				<p class="muted small">
 					p-values are uncorrected and the samples are small, so read them as a running check rather than results; effect sizes
 					and CIs say more while n is low.
@@ -1140,6 +1333,21 @@
 		color: #555;
 		margin: 0.3rem 0 0;
 		font-variant-numeric: tabular-nums;
+	}
+	.testline .swatch {
+		width: 0.55rem;
+		height: 0.55rem;
+	}
+	.outcomepick {
+		display: flex;
+		gap: 0.6rem;
+		align-items: center;
+		margin-bottom: 0.8rem;
+		flex-wrap: wrap;
+	}
+	.outcomepick select {
+		font: inherit;
+		padding: 0.2rem 0.4rem;
 	}
 	.testline.sig,
 	.sigc {

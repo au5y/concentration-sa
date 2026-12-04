@@ -143,3 +143,105 @@ export function fmtP(p: number): string {
 	if (p < 0.001) return 'p < .001';
 	return `p = ${p.toFixed(3).replace(/^0/, '')}`;
 }
+
+export interface Correlation {
+	n: number;
+	r: number;
+	t: number;
+	df: number;
+	p: number;
+}
+
+/** Pearson correlation over pairs where both values exist (needs ≥ 3 pairs and variation in both). */
+export function pearson(pairs: [unknown, unknown][]): Correlation | null {
+	const ok = pairs.filter(([x, y]) => finite([x]).length && finite([y]).length) as [number, number][];
+	const n = ok.length;
+	if (n < 3) return null;
+	const mx = ok.reduce((s, [x]) => s + x, 0) / n;
+	const my = ok.reduce((s, [, y]) => s + y, 0) / n;
+	let sxy = 0;
+	let sxx = 0;
+	let syy = 0;
+	for (const [x, y] of ok) {
+		sxy += (x - mx) * (y - my);
+		sxx += (x - mx) ** 2;
+		syy += (y - my) ** 2;
+	}
+	if (sxx === 0 || syy === 0) return null;
+	const r = Math.max(-1, Math.min(1, sxy / Math.sqrt(sxx * syy)));
+	const df = n - 2;
+	const t = Math.abs(r) === 1 ? Infinity * Math.sign(r) : r * Math.sqrt(df / (1 - r * r));
+	return { n, r, t, df, p: tTwoSidedP(t, df) };
+}
+
+/** Inverse of a small square matrix (Gauss–Jordan); null if singular. */
+function invert(a: number[][]): number[][] | null {
+	const n = a.length;
+	const m = a.map((row, i) => [...row, ...row.map((_, j) => (i === j ? 1 : 0))]);
+	for (let c = 0; c < n; c++) {
+		let piv = c;
+		for (let r = c + 1; r < n; r++) if (Math.abs(m[r][c]) > Math.abs(m[piv][c])) piv = r;
+		if (Math.abs(m[piv][c]) < 1e-10) return null;
+		[m[c], m[piv]] = [m[piv], m[c]];
+		const div = m[c][c];
+		for (let j = 0; j < 2 * n; j++) m[c][j] /= div;
+		for (let r = 0; r < n; r++) {
+			if (r === c) continue;
+			const f = m[r][c];
+			for (let j = 0; j < 2 * n; j++) m[r][j] -= f * m[c][j];
+		}
+	}
+	return m.map((row) => row.slice(n));
+}
+
+export interface Coef {
+	name: string;
+	b: number;
+	se: number;
+	t: number;
+	p: number;
+}
+export interface Ols {
+	n: number;
+	df: number;
+	r2: number;
+	coefs: Coef[];
+}
+
+/**
+ * Ordinary least squares. `X` rows are predictor values (an intercept is added first);
+ * rows with any missing value are dropped. Null when there are too few rows or a predictor is
+ * constant / collinear.
+ */
+export function ols(names: string[], X: unknown[][], y: unknown[]): Ols | null {
+	const rows: { x: number[]; y: number }[] = [];
+	X.forEach((xr, i) => {
+		const yi = y[i];
+		if (typeof yi === 'number' && Number.isFinite(yi) && xr.every((v) => typeof v === 'number' && Number.isFinite(v)))
+			rows.push({ x: [1, ...(xr as number[])], y: yi });
+	});
+	const k = names.length + 1;
+	const n = rows.length;
+	if (n <= k) return null;
+	const xtx = Array.from({ length: k }, (_, i) => Array.from({ length: k }, (_, j) => rows.reduce((s, r) => s + r.x[i] * r.x[j], 0)));
+	const inv = invert(xtx);
+	if (!inv) return null;
+	const xty = Array.from({ length: k }, (_, i) => rows.reduce((s, r) => s + r.x[i] * r.y, 0));
+	const beta = inv.map((row) => row.reduce((s, v, j) => s + v * xty[j], 0));
+	const fitted = rows.map((r) => r.x.reduce((s, v, j) => s + v * beta[j], 0));
+	const rss = rows.reduce((s, r, i) => s + (r.y - fitted[i]) ** 2, 0);
+	const my = rows.reduce((s, r) => s + r.y, 0) / n;
+	const tss = rows.reduce((s, r) => s + (r.y - my) ** 2, 0);
+	const df = n - k;
+	const s2 = rss / df;
+	return {
+		n,
+		df,
+		r2: tss > 0 ? 1 - rss / tss : 0,
+		coefs: ['intercept', ...names].map((name, i) => {
+			const se = Math.sqrt(Math.max(0, s2 * inv[i][i]));
+			const t = se > 0 ? beta[i] / se : beta[i] === 0 ? 0 : Infinity;
+			return { name, b: beta[i], se, t, p: se > 0 ? tTwoSidedP(t, df) : 0 };
+		})
+	};
+}

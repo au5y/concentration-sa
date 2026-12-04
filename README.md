@@ -338,6 +338,11 @@ the schedule. It refreshes every 3 s.
 **Data explorer** (`/admin/explore`, or click a PID in the sessions table):
 - Overview: participants, completed sessions, boards that timed out, and a table of means per
   condition (board times, errors, timeouts, memory / SA accuracy, d′, RPE, peak HR).
+- Statistics (refreshes every 30 s, can leave out tagged sessions): dot plots per condition with
+  mean ± 95% CI and Welch's t-test; paired MIT vs transport charts with paired t-tests and a
+  theme × board-position table; age / fitness / exercise days per week against any outcome
+  (per-condition fits, r, the characteristic × condition interaction), a regression with all three
+  plus condition, their intercorrelations, and their balance across conditions.
 - A sortable participant table; click a row to open that participant.
 - Participant view: phase timeline with durations and markers (preview, play, timeout, reload),
   each board drawn with its real images showing how often each card was flipped and the order
